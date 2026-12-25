@@ -1,0 +1,12 @@
+.env
+*.pem
+*.key
+venv/
+.venv/
+node_modules/
+__pycache__/
+logs/
+data/
+.deepeval/
+.pytest_cache/
+reports/

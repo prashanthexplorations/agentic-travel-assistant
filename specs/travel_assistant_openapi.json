@@ -1,0 +1,400 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Employee Business-Travel Assistant API",
+    "version": "1.0.0",
+    "description": "Single governed FastAPI backend fronted by Azure API Management (APIM), serving pluggable front doors (Microsoft Copilot Studio and Moveworks). Enforces Entra ID OIDC/JWT validation, server-side cab policy caps (₹5,000 one-way / ₹10,000 round-trip), Workday policy lookup, ServiceNow ticket tracking, ERP pre-encumbrance, and OpenTelemetry tracing."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8000",
+      "description": "Local FastAPI backend (replace with APIM gateway or devtunnel URL for Copilot Studio / Moveworks)"
+    }
+  ],
+  "security": [
+    {
+      "EntraIDBearerAuth": []
+    }
+  ],
+  "paths": {
+    "/v1/travel/plan": {
+      "post": {
+        "operationId": "planBusinessTravel",
+        "summary": "Plan business travel and create governed HITL booking proposals",
+        "description": "Runs the Microsoft Agent Framework (MAFCompiledApp) supervisor-worker workflow (finance, leisure, hospitality, synthesizer), applies deterministic guardrails and cab policy caps, creates mock ServiceNow RITM tickets, and returns pending HITL booking proposals.",
+        "tags": ["Travel Planning"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TravelPlanRequest"
+              },
+              "example": {
+                "message": "Plan and book a 4N/5D Udaipur business trip (19-23 Jan 2027, 4 adults, ex-Pune): Pune-Mumbai taxi, Air India Mumbai-Udaipur round-trip, and Parallel Hotel (2 rooms, 4 nights).",
+                "thread_id": "thread-udaipur-001",
+                "channel": "copilot_studio"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Synthesized itinerary and pending HITL booking proposals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TravelPlanResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Blocked by input or scope guardrail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Entra ID JWT bearer token"
+          }
+        }
+      }
+    },
+    "/v1/travel/bookings/{booking_ref}/decision": {
+      "post": {
+        "operationId": "decideTravelBooking",
+        "summary": "Approve or reject a pending travel booking proposal (HITL)",
+        "description": "Role-gated HITL decision endpoint. Verifies Entra ID `oid` ownership / Approver role, commits approved bookings idempotently, updates the mock ServiceNow RITM ticket, and posts an ERP/JDE pre-encumbrance entry on approval.",
+        "tags": ["HITL Approvals"],
+        "parameters": [
+          {
+            "name": "booking_ref",
+            "in": "path",
+            "required": true,
+            "description": "Unique booking proposal reference (e.g., FLT-03C29A, TAX-741EA3, HTL-CC517E)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BookingDecisionRequest"
+              },
+              "example": {
+                "decision": "approve",
+                "reason": "Within L4-ARCHITECT travel band and cost center CC-4100-CLOUD-AI",
+                "channel": "copilot_studio"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decision recorded; ServiceNow ticket and ERP pre-encumbrance updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingDecisionResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden — caller is not authorized to approve or reject this booking"
+          },
+          "404": {
+            "description": "Pending booking proposal not found"
+          }
+        }
+      }
+    },
+    "/v1/travel/bookings": {
+      "get": {
+        "operationId": "listTravelBookings",
+        "summary": "List pending and confirmed business-travel bookings for the current employee",
+        "description": "Returns pending HITL proposals, confirmed bookings, and associated ServiceNow ticket IDs scoped to the authenticated Entra ID `oid`.",
+        "tags": ["Bookings"],
+        "responses": {
+          "200": {
+            "description": "Current employee's pending and confirmed bookings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Entra ID JWT bearer token"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "EntraIDBearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Microsoft Entra ID OIDC/JWT bearer token (On-Behalf-Of user `oid`)"
+      }
+    },
+    "schemas": {
+      "TravelPlanRequest": {
+        "type": "object",
+        "required": ["message"],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Employee business-travel request in natural language"
+          },
+          "thread_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "Optional conversation thread identifier for multi-turn continuity"
+          },
+          "channel": {
+            "type": "string",
+            "enum": ["copilot_studio", "moveworks", "streamlit"],
+            "default": "copilot_studio",
+            "description": "Front-door channel tagged on OpenTelemetry spans (`front_door.channel`)"
+          }
+        }
+      },
+      "TravelPlanResponse": {
+        "type": "object",
+        "required": ["answer", "pending_bookings", "channel"],
+        "properties": {
+          "thread_id": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string",
+            "enum": ["copilot_studio", "moveworks", "streamlit"]
+          },
+          "answer": {
+            "type": "string",
+            "description": "Synthesized itinerary, budget breakdown, and guardrail notices"
+          },
+          "pending_bookings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BookingProposal"
+            }
+          },
+          "servicenow_tickets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServiceNowTicket"
+            }
+          },
+          "cost_center": {
+            "type": "string",
+            "nullable": true
+          },
+          "travel_band": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "BookingDecisionRequest": {
+        "type": "object",
+        "required": ["decision"],
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": ["approve", "reject"]
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true,
+            "description": "Optional approval or rejection reason"
+          },
+          "channel": {
+            "type": "string",
+            "enum": ["copilot_studio", "moveworks", "streamlit"],
+            "default": "copilot_studio"
+          }
+        }
+      },
+      "BookingDecisionResponse": {
+        "type": "object",
+        "required": ["booking_ref", "status"],
+        "properties": {
+          "booking_ref": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "example": "CONFIRMED (MOCK - HITL APPROVED)"
+          },
+          "servicenow_ticket_id": {
+            "type": "string",
+            "nullable": true,
+            "example": "RITM-A1B2C3"
+          },
+          "erp_entry_id": {
+            "type": "string",
+            "nullable": true,
+            "example": "ERP-D4E5F6"
+          },
+          "booking": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "BookingListResponse": {
+        "type": "object",
+        "properties": {
+          "pending_bookings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BookingProposal"
+            }
+          },
+          "confirmed_bookings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "servicenow_tickets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServiceNowTicket"
+            }
+          }
+        }
+      },
+      "BookingProposal": {
+        "type": "object",
+        "properties": {
+          "booking_ref": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["transport", "hotel"]
+          },
+          "mode": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "example": "PENDING_HITL_APPROVAL"
+          },
+          "origin": {
+            "type": "string",
+            "nullable": true
+          },
+          "destination": {
+            "type": "string",
+            "nullable": true
+          },
+          "departure_date": {
+            "type": "string",
+            "nullable": true
+          },
+          "return_date": {
+            "type": "string",
+            "nullable": true
+          },
+          "operator": {
+            "type": "string",
+            "nullable": true
+          },
+          "service_no": {
+            "type": "string",
+            "nullable": true
+          },
+          "hotel_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "city": {
+            "type": "string",
+            "nullable": true
+          },
+          "check_in": {
+            "type": "string",
+            "nullable": true
+          },
+          "check_out": {
+            "type": "string",
+            "nullable": true
+          },
+          "nights": {
+            "type": "integer",
+            "nullable": true
+          },
+          "rooms": {
+            "type": "integer",
+            "nullable": true
+          },
+          "total_fare_inr": {
+            "type": "integer",
+            "nullable": true
+          },
+          "total_cost_inr": {
+            "type": "integer",
+            "nullable": true
+          },
+          "fare_note": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "ServiceNowTicket": {
+        "type": "object",
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "example": "RITM-A1B2C3"
+          },
+          "booking_ref": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "cost_center": {
+            "type": "string"
+          },
+          "assigned_approver": {
+            "type": "string"
+          },
+          "amount_inr": {
+            "type": "integer"
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

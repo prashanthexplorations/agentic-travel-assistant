@@ -1,0 +1,118 @@
+schema_version: "v1"
+plugin_id: "employee_business_travel_assistant"
+name: "Employee Business-Travel Assistant"
+description: >
+  Governed enterprise business-travel assistant powered by a single FastAPI +
+  Microsoft Agent Framework (MAFCompiledApp) backend fronted by Azure API Management (APIM).
+  Enforces Entra ID OIDC/JWT identity, server-side cab policy caps (₹5,000 one-way /
+  ₹10,000 round-trip), Workday cost-center/travel-band checks, ServiceNow RITM tracking,
+  ERP/JDE pre-encumbrance, and OpenTelemetry tracing.
+
+front_door:
+  channel: "moveworks"
+  surfaces:
+    - "microsoft_teams"
+    - "slack"
+    - "employee_portal_web"
+
+connector:
+  base_url: "http://localhost:8000" # Replace with APIM gateway or devtunnel URL in production
+  openapi_spec: "./travel_assistant_openapi.json"
+  auth:
+    type: "oauth2_bearer"
+    provider: "microsoft_entra_id"
+    token_handoff: "on_behalf_of_user_oid"
+    header: "Authorization"
+    scheme: "Bearer"
+
+actions:
+  - action_id: "plan_business_travel"
+    operation_id: "planBusinessTravel"
+    display_name: "Plan & Propose Business Travel"
+    description: >
+      Submit a natural-language business-travel request (flight, train, taxi, or hotel).
+      Returns a synthesized itinerary, INR budget breakdown, ServiceNow RITM ticket ID(s),
+      and pending HITL booking proposals for inline approval.
+    http:
+      method: "POST"
+      path: "/v1/travel/plan"
+      headers:
+        Content-Type: "application/json"
+        X-Front-Door-Channel: "moveworks"
+      body_template:
+        message: "{{slots.message}}"
+        thread_id: "{{context.conversation_id}}"
+        channel: "moveworks"
+    slots:
+      - name: "message"
+        type: "string"
+        required: true
+        description: "Employee business-travel request (origin, destination, dates, mode, hotel, pax)"
+    output_mapping:
+      summary: "$.answer"
+      pending_bookings: "$.pending_bookings"
+      servicenow_tickets: "$.servicenow_tickets"
+      cost_center: "$.cost_center"
+      travel_band: "$.travel_band"
+
+  - action_id: "decide_travel_booking"
+    operation_id: "decideTravelBooking"
+    display_name: "Approve or Reject Travel Booking (HITL)"
+    description: >
+      Role-gated HITL decision action. Enforces Entra ID `oid` ownership / Approver role,
+      commits approved bookings idempotently, updates the ServiceNow RITM ticket, and
+      creates an ERP/JDE pre-encumbrance entry on approval.
+    http:
+      method: "POST"
+      path: "/v1/travel/bookings/{{slots.booking_ref}}/decision"
+      headers:
+        Content-Type: "application/json"
+        X-Front-Door-Channel: "moveworks"
+      body_template:
+        decision: "{{slots.decision}}"
+        reason: "{{slots.reason}}"
+        channel: "moveworks"
+    slots:
+      - name: "booking_ref"
+        type: "string"
+        required: true
+        description: "Booking proposal reference (e.g., FLT-03C29A, TAX-741EA3, HTL-CC517E)"
+      - name: "decision"
+        type: "string"
+        enum: ["approve", "reject"]
+        required: true
+      - name: "reason"
+        type: "string"
+        required: false
+        description: "Optional approval or rejection reason"
+    output_mapping:
+      booking_ref: "$.booking_ref"
+      status: "$.status"
+      servicenow_ticket_id: "$.servicenow_ticket_id"
+      erp_entry_id: "$.erp_entry_id"
+
+  - action_id: "list_travel_bookings"
+    operation_id: "listTravelBookings"
+    display_name: "List My Business-Travel Bookings"
+    description: >
+      Fetch pending HITL proposals, confirmed bookings, and ServiceNow RITM tickets
+      scoped to the authenticated employee's Entra ID `oid`.
+    http:
+      method: "GET"
+      path: "/v1/travel/bookings"
+      headers:
+        X-Front-Door-Channel: "moveworks"
+    output_mapping:
+      pending_bookings: "$.pending_bookings"
+      confirmed_bookings: "$.confirmed_bookings"
+      servicenow_tickets: "$.servicenow_tickets"
+
+governance:
+  hitl_required_for_commit: true
+  policy_enforcement: "server_side_only"
+  telemetry_span_attribute: "front_door.channel=moveworks"
+  audit_events:
+    - "booking.proposed"
+    - "booking.approved"
+    - "booking.rejected"
+    - "guardrail.blocked"
