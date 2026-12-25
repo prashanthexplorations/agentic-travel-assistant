@@ -10,4 +10,4 @@ Stack: Python, LangGraph, FastAPI, Streamlit, MCP, Microsoft Copilot Studio
 - Guardrails, tracing and evaluation
 
 ## Setup
-Copy .env.example to .env and fill in your own keys.
+Copy .env.example to .env and fill in your own keys."# agentic-travel-assistant" 
